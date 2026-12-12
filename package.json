@@ -1,0 +1,25 @@
+{
+  "name": "creator-editorial-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "An open-source editorial workspace for Obsidian creators.",
+  "license": "MIT",
+  "scripts": {
+    "seed": "node scripts/seed-vault.mjs",
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --test tests/model.test.mjs tests/repository.test.mjs",
+    "verify": "node scripts/verify-vault.mjs",
+    "seed:blank": "node scripts/seed-vault.mjs --blank",
+    "build:blank": "node scripts/build.mjs --vault 空白库",
+    "verify:blank": "node scripts/verify-vault.mjs --vault 空白库 --blank",
+    "prepare-release": "node scripts/prepare-release.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.25.0",
+    "obsidian": "latest",
+    "typescript": "^5.9.0",
+    "yaml": "^2.8.0"
+  }
+}

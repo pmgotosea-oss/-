@@ -1,0 +1,9 @@
+{
+  "id": "creator-editorial-workspace",
+  "name": "创作手记",
+  "version": "1.0.0",
+  "minAppVersion": "1.9.0",
+  "description": "杂志式内容工作台与发布排期，数据保存在本地 Markdown 笔记中。",
+  "author": "吴同学",
+  "isDesktopOnly": false
+}
