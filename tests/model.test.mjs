@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from 'yaml';
 import { calendarDates, shiftPeriod, splitDateTime, eventDateTime, publicationPatch, noteWithFrontmatter, validatePlan, workPatch, matchesQuery, actualPublicationPatch, metricPatch, experiencePatch, hasReview } from '../src/model.mjs';
+import { cardHint, pendingWork, shortColumn } from '../src/presentation.mjs';
 
 test('月历覆盖跨年周、闰日和需要六行的月份', () => {
   assert.equal(calendarDates('2026-12-12', 'month')[0], '2026-11-30');
@@ -45,4 +46,19 @@ test('作品属性拒绝空标题和非法阶段，搜索可以跨字段组合�
   assert.throws(() => workPatch({ title: '标题', status: 'unknown' }), /阶段/);
   assert.equal(matchesQuery(['用 AI 录屏', '工具实测', '补充讲解'], 'ai 讲解'), true);
   assert.equal(matchesQuery(['用 AI 录屏'], 'AI 网站'), false);
+});
+
+test('卡片只展示有意义的一条辅助信息，拍摄说明不混入短栏目，原文本保留', () => {
+  const work = { column: '工具实测局 / 效率工作流。 / 真实录屏＋本人旁白', nextAction: '打开属性，写下下一步行动。', summary: '用报告成品说明一次完整的汇报流程。' };
+  assert.equal(shortColumn(work.column), '工具实测局');
+  assert.equal(cardHint(work), work.summary);
+  assert.equal(cardHint({ nextAction: '补录前两秒的结果演示。', summary: work.summary }), '下一步：补录前两秒的结果演示。');
+  assert.equal(cardHint({ nextAction: '', summary: '' }), '');
+  assert.equal(cardHint({ nextAction: '明确受众、内容价值和已有依据', summary: '' }), '');
+  assert.equal(work.nextAction, '打开属性，写下下一步行动。');
+});
+
+test('首页接下来区排除已发布、已复盘和归档作品，保留真正待制作的阶段', () => {
+  const stages = ['unclassified', 'idea', 'drafting', 'producing', 'ready', 'published', 'reviewed', 'archived', 'retired'];
+  assert.deepEqual(stages.filter(status => pendingWork({ status })), stages.slice(0, 5));
 });

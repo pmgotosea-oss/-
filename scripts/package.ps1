@@ -60,6 +60,6 @@ $studioGuide = @(
     ''
 )
 foreach ($studioArchiveFile in $studioArchiveHashes) { $studioGuide += ('- [' + $studioArchiveFile.file + '](' + $studioArchiveFile.file + ')') }
-$studioGuide += @('', '源码包包含使用指南、更新说明、字段说明、资源说明和验收记录。', '', '当前 Windows 桌面环境已通过用户验收，其他系统、移动端和第三方主题组合尚未完成专项验证。', '', '校验清单.json 保存四份压缩包的 SHA-256。可从源码目录运行 scripts/verify-release.ps1 核对。')
+$studioGuide += @('', '源码包包含使用指南、更新说明、字段说明、资源说明和验收记录。', '', 'v1.0.0 的 Windows 桌面功能已通过用户验收；后续新增功能的验证范围请看交付与验收记录，其他系统、移动端和主题组合尚未完成专项验证。', '', '校验清单.json 保存四份压缩包的 SHA-256。可从源码目录运行 scripts/verify-release.ps1 核对。')
 [System.IO.File]::WriteAllLines((Join-Path $studioOutput '交付说明.md'),$studioGuide,[System.Text.UTF8Encoding]::new($false))
 Get-Item -LiteralPath $studioArchives | Select-Object Name,Length

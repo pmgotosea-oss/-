@@ -9,7 +9,7 @@ import { noteWithFrontmatter } from '../src/model.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // 生成 vault 所需的 TFile 与 Repository 使用同一个类，保留 instanceof 语义。
-const stubExport = await build({ stdin: { contents: "export { Repository } from './src/repository.ts'; export { TFile } from 'obsidian';", resolveDir: path.join(here, '..') }, bundle: true, write: false, platform: 'node', format: 'cjs', plugins: [{ name: 'obsidian-test-api', setup(b) { b.onResolve({ filter: /^obsidian$/ }, () => ({ path: path.join(here, 'support/obsidian-stub.mjs') })); } }] });
+const stubExport = await build({ stdin: { contents: "export { Repository } from './src/repository.ts'; export { CoverIndex, inspectCover } from './src/covers.ts'; export { TFile } from 'obsidian';", resolveDir: path.join(here, '..') }, bundle: true, write: false, platform: 'node', format: 'cjs', plugins: [{ name: 'obsidian-test-api', setup(b) { b.onResolve({ filter: /^obsidian$/ }, () => ({ path: path.join(here, 'support/obsidian-stub.mjs') })); } }] });
 const compiled = new Module(path.join(here, '.repository-unit.cjs'));
 compiled.filename = path.join(here, '.repository-unit.cjs'); compiled.paths = Module._nodeModulePaths(here);
 compiled._compile(stubExport.outputFiles[0].text, compiled.filename);
@@ -20,6 +20,7 @@ function fixture(initial) {
   const files = new Map([...contents.keys()].map(p => [p, new api.TFile(p)]));
   const app = {
     vault: {
+      getFiles: () => [...files.values()].filter(f => f instanceof api.TFile),
       getMarkdownFiles: () => [...files.values()].filter(f => f.extension === 'md'),
       read: async f => contents.get(f.path),
       getAbstractFileByPath: p => files.get(p),
@@ -148,4 +149,164 @@ test('零条创作记录的库可以从随手记走到发布复盘与经验，�
   await f.repo.createExperience(await publication(f), experienceData); snapshot = await f.repo.read();
   assert.equal(snapshot.works.length, 1); assert.equal(snapshot.publications.length, 1); assert.equal(snapshot.knowledge.length, 1);
   assert.equal(snapshot.publications[0].metrics.length, 1); assert.deepEqual(snapshot.knowledge[0].contentIds, [w.id]);
+});
+
+test('父库中自动识别已有账号库，只读接入制作卡、选题、素材、经验和历史复盘入口', async () => {
+  const root = '自媒体账号/'; const card = root + '03_内容制作/项目/项目_内容制作卡.md';
+  const initial = {
+    [root + '00_账号导航.md']: '# 导航',
+    [root + '01_账号规划/账号.md']: '# 吴同学｜账号规划',
+    [card]: '# 制作卡\n\n- **主推标题：我用 AI 做了一个工作台**\n- **核心价值：**找回创作上下文\n\n历史记录中提到已发布，但不应据此推断当前阶段或时间。',
+    [root + '03_内容制作/项目/项目_口播提词稿.md']: '# 同一作品的脚本，不能算第二件作品',
+    [root + '03_内容制作/W003/W003_画面与口播脚本.md']: '# 早期没有制作卡的作品',
+    [root + '02_选题管理/一个想法.md']: '# 想法',
+    [root + '02_选题管理/旧选题.md']: '以新版[内容制作卡](../03_内容制作/项目/项目_内容制作卡.md)为执行版本',
+    [root + '04_参考素材/作品拆解/R001_案例.md']: '# 案例',
+    [root + '04_参考素材/作品拆解/作品拆解模板.md']: '# 模板',
+    [root + '07_经验总结/内容创作经验库.md']: '# 创作经验',
+    [root + '06_数据复盘/历史数据.md']: '# 不知道采集时间的数据表',
+    [root + '03_内容制作/项目/模板工程/示例库/03_作品/demo.md']: noteWithFrontmatter(original, body),
+    [root + '03_内容制作/项目/Skill交付/内容制作卡.md']: '# 交付资料',
+    ['其他账号/03_作品/native.md']: noteWithFrontmatter(original, body),
+  };
+  const f = fixture(initial); const s = await f.repo.read();
+  assert.equal(s.library.existing, true); assert.equal(s.library.root, '自媒体账号'); assert.equal(s.owner, '吴同学');
+  assert.equal(s.works.length, 3); assert.equal(s.materials.length, 1); assert.equal(s.knowledge.length, 1);
+  assert.equal(s.publications.length, 0); assert.equal(s.library.references.length, 1);
+  assert.equal(s.works.find(w => w.path === card).title, '我用 AI 做了一个工作台');
+  assert.equal(s.works.find(w => w.path === card).summary, '找回创作上下文');
+  assert.ok(s.works.every(w => w.status === 'unclassified'));
+  assert.deepEqual(Object.fromEntries(f.contents), initial, '只读接入不应修改任何原笔记');
+});
+
+test('已有库支持保存属性、素材转选题和追加经验，正文自定义属性不丢失，新笔记写入原目录', async () => {
+  const card = '03_内容制作/项目_内容制作卡.md', m = '04_参考素材/R001_素材.md', e = '07_经验总结/经验.md';
+  const f = fixture({ '00_账号导航.md': '# 导航', [card]: noteWithFrontmatter({ tags: ['旧卡'], custom: { keep: true } }, body), [m]: '# 参考素材', [e]: '# 经验\n\n原来的经验正文' });
+  let s = await f.repo.read(); const w = s.works[0];
+  await f.repo.saveWork(w, { ...input(w), status: 'producing', featured: true });
+  assert.equal(f.fm(card).kind, 'content'); assert.equal(f.fm(card).id, w.id);
+  assert.deepEqual(f.fm(card).custom, { keep: true }); assert.deepEqual(f.fm(card).tags, ['旧卡']); assert.ok(f.contents.get(card).endsWith(body));
+  s = await f.repo.read(); assert.equal(s.works[0].status, 'producing'); assert.equal(s.works[0].legacy, false);
+  const created = await f.repo.createWork('新的选题', '新的价值', s.materials[0]);
+  assert.ok(created.file.path.startsWith('03_内容制作/')); assert.equal(created.materialLinked, true);
+  assert.equal(f.fm(m).kind, 'material'); assert.ok(f.contents.get(m).endsWith('# 参考素材'));
+  assert.ok((await f.repo.capture('随手记', '记录')).path.startsWith('04_参考素材/'));
+  await f.repo.saveExperience(s.knowledge[0], { title: '经验', summary: '摘要', scope: '适用条件', evidence: '', next_test: '继续验证', status: 'hypothesis' });
+  assert.equal(f.fm(e).kind, 'experience'); assert.ok(f.contents.get(e).endsWith('原来的经验正文'));
+});
+
+test('旧作品先排期再重命名仍保留关联，计划不伪造实际发布或改写正文', async () => {
+  const card = '自媒体账号/03_内容制作/项目_内容制作卡.md';
+  const f = fixture({ '自媒体账号/00_账号导航.md': '# 导航', [card]: body });
+  const s = await f.repo.read(); const w = s.works[0];
+  const publication = await f.repo.savePlan(s, null, { content_id: w.id, platform: '小红书', date: '2026-12-13', time: '20:00' });
+  assert.ok(publication.path.startsWith('自媒体账号/06_数据复盘/发布记录/'));
+  assert.equal(f.fm(card).id, w.id); assert.equal(f.fm(card).status, 'unclassified'); assert.ok(f.contents.get(card).endsWith(body));
+  const renamed = card.replace('项目_', '新名字_');
+  const file = f.app.vault.getAbstractFileByPath(card); file.path = renamed;
+  f.contents.set(renamed, f.contents.get(card)); f.contents.delete(card);
+  const after = await f.repo.read(); assert.equal(after.works[0].id, w.id); assert.equal(after.publications[0].content_id, w.id);
+  assert.equal(after.publications[0].published_at, '');
+});
+
+test('多账号库不擅自混合，手动选目录后工作，且拒绝越界目录与旧窗口类型覆盖', async () => {
+  const a = '甲/03_内容制作/内容制作卡.md'; const b = '乙/03_内容制作/内容制作卡.md';
+  const f = fixture({ '甲/00_账号导航.md': '# 甲', '乙/00_账号导航.md': '# 乙', [a]: body, [b]: body });
+  assert.equal((await f.repo.read()).works.length, 0);
+  f.repo.options = { layout: 'existing', root: '甲' }; const w = (await f.repo.read()).works[0]; assert.equal(w.path, a);
+  f.contents.set(a, noteWithFrontmatter({ kind: 'material', title: '被其他程序改成了素材' }, body));
+  await assert.rejects(f.repo.saveWork(w, { ...input(w), status: 'producing' }), /别处修改|类型已变化/);
+  f.repo.options = { layout: 'existing', root: '../甲' }; await assert.rejects(f.repo.read(), /库内相对目录/);
+});
+
+test('标准模板库保持原读写目录，已有库接入不会纳入嵌套账号或改变自定义类型', async () => {
+  const f = fixture({
+    '01_账号档案/账号档案.md': noteWithFrontmatter({ kind: 'account', display_name: '我的账号' }, ''),
+    [p]: noteWithFrontmatter(original, body),
+    '参考/00_账号导航.md': '# 导航',
+    '参考/03_内容制作/内容制作卡.md': body,
+  });
+  const s = await f.repo.read(); assert.equal(s.library.existing, false); assert.equal(s.works.length, 1);
+  assert.ok((await f.repo.createWork('新作品', '')).file.path.startsWith('03_作品/'));
+  const custom = fixture({ '00_账号导航.md': '# 导航', '03_内容制作/我的_内容制作卡.md': noteWithFrontmatter({ kind: 'custom', keep: true }, body) });
+  assert.equal((await custom.repo.read()).works.length, 0);
+});
+
+test('首次引用原有经验时保存标识和原文，标题包含模板的真实制作卡仍会识别', async () => {
+  const card = '03_内容制作/模板分享_内容制作卡.md', e = '07_经验总结/经验.md';
+  const f = fixture({ '00_账号导航.md': '# 导航', [card]: body, [e]: '# 我的经验\n\n原始经验正文' });
+  const s = await f.repo.read(); assert.equal(s.works.length, 1);
+  const experience = s.knowledge[0];
+  await f.repo.saveWork(s.works[0], { ...input(s.works[0]), status: 'drafting', experience_ids: [experience.id] });
+  assert.equal(f.fm(e).id, experience.id); assert.equal(f.fm(e).title, '我的经验'); assert.ok(f.contents.get(e).endsWith('原始经验正文'));
+  const after = await f.repo.read(); assert.deepEqual(after.works[0].experienceIds, [after.knowledge[0].id]);
+});
+
+test('封面按手选、正文、项目目录排序，重复链接去重，不选普通截图或别的项目', () => {
+  const note = '账号/03_内容制作/项目/内容制作卡.md';
+  const a = '账号/03_内容制作/项目/动效录屏/封面.png', b = '账号/03_内容制作/项目/封面/封面v2.png';
+  const index = new api.CoverIndex([a, b, '账号/03_内容制作/另一个项目/封面/封面.png', '账号/03_内容制作/项目/screenshot.png']);
+  const body = '![普通截图](./screenshot.png)\n\n- 成品封面：[竖版](./动效录屏/封面.png)\n- [封面](./动效录屏/封面.png)';
+  const auto = api.inspectCover(note, body, {}, index);
+  assert.equal(auto.path, a); assert.equal(auto.source, 'body'); assert.equal(auto.candidates.length, 2);
+  assert.equal(api.inspectCover(note, body, { cover: b }, index).path, b);
+  assert.equal(api.inspectCover(note, body, { cover: b, cover_mode: 'none' }, index).path, '');
+  assert.equal(api.inspectCover(note, body, { cover: b, cover_mode: 'auto' }, index).path, a);
+});
+
+test('封面链接支持 wiki、相对路径、URI 空格、中文、括号、尺寸和封面章节；忽略代码及参考图', () => {
+  const note = '项目/内容制作卡.md', image = '项目/封面/中文 (最终).png';
+  const index = new api.CoverIndex([image, '项目/参考.png']);
+  for (const body of [
+    '封面：![[封面/中文 (最终).png|320]]',
+    '封面：[成品](./封面/中文%20(最终).png)',
+    '## 封面\n\n![竖版](<./封面/中文 (最终).png>)\n\n## 参考素材\n![截图](./参考.png)',
+    '```md\n封面：![[不存在.png]]\n```\n<!-- 封面：[旧图](不存在.png) -->\n`封面：[假图](不存在.png)`\n参考封面：[参考](./参考.png)\n[成品封面](./封面/中文%20(最终).png)',
+  ]) {
+    const result = api.inspectCover(note, body, {}, index);
+    assert.equal(result.source, 'body', body); assert.equal(result.path, image); assert.equal(result.issues.length, 0);
+  }
+});
+
+test('多版、失效链接、同名歧义不猜封面，不按 v2 或时间选；候选不误排除参考网站主题', () => {
+  const note = '项目/内容制作卡.md';
+  const a = '项目/封面/3个参考网站_封面_v1.png', b = '项目/封面/3个参考网站_封面_v2.png';
+  const index = new api.CoverIndex([a, b, '项目/封面/缩略检查.png', '项目/封面/参考_样张.png', '别的项目/封面/3个参考网站_封面_v1.png']);
+  const multiple = api.inspectCover(note, '', {}, index); assert.equal(multiple.source, 'ambiguous'); assert.equal(multiple.path, ''); assert.equal(multiple.candidates.length, 2);
+  const broken = api.inspectCover(note, '[封面](./封面/已删除.png)', {}, index); assert.equal(broken.source, 'broken'); assert.equal(broken.path, ''); assert.equal(broken.candidates.length, 2);
+  const manual = api.inspectCover(note, '[封面](./封面/3个参考网站_封面_v2.png)', { cover: './不存在.png' }, index); assert.equal(manual.source, 'broken'); assert.equal(manual.path, '');
+  const duplicate = index.resolve('3个参考网站_封面_v1.png', note); assert.equal(duplicate.path, ''); assert.match(duplicate.issue, /同名匹配/);
+  assert.equal(api.inspectCover(note, '[封面](https://example.com/封面.png)', {}, new api.CoverIndex([])).path, '');
+});
+
+test('只读自动封面在保存其他属性后仍保持自动，手选、关闭、恢复与属性冲突正确处理', async () => {
+  const card = '03_内容制作/项目/内容制作卡.md', image = '03_内容制作/项目/封面/封面.png';
+  const originalBody = '# 作品\n\n[成品封面](./封面/封面.png)\n\n脚本正文';
+  const f = fixture({ '00_账号导航.md': '# 导航', [card]: originalBody, [image]: 'image' });
+  let work = (await f.repo.read()).works[0]; assert.equal(work.cover, image); assert.equal(f.contents.get(card), originalBody);
+  await f.repo.saveWork(work, { ...input(work), cover: '', cover_mode: 'auto', title: '改标题' });
+  assert.equal(f.fm(card).cover, ''); assert.equal(f.fm(card).cover_mode, 'auto'); assert.ok(f.contents.get(card).endsWith(originalBody));
+  work = (await f.repo.read()).works[0]; assert.equal(work.coverInfo.source, 'body');
+  await f.repo.saveWork(work, { ...input(work), cover: './封面/封面.png', cover_mode: 'manual' });
+  assert.equal(f.fm(card).cover, image); work = (await f.repo.read()).works[0]; assert.equal(work.coverInfo.source, 'manual');
+  await f.repo.saveWork(work, { ...input(work), cover: '', cover_mode: 'none' });
+  assert.equal((await f.repo.read()).works[0].cover, '');
+  await assert.rejects(f.repo.saveWork(work, { ...input(work), cover: '', cover_mode: 'auto' }), /别处修改/);
+  work = (await f.repo.read()).works[0]; await f.repo.saveWork(work, { ...input(work), cover: '', cover_mode: 'auto' });
+  assert.equal((await f.repo.read()).works[0].cover, image); assert.ok(f.contents.get(card).endsWith(originalBody));
+});
+
+test('历史截图可明确标记采集时间未知，保留抖音扩展指标；追加和更正发布时间不伪造采集时间', async () => {
+  const path = '04_发布/P历史.md';
+  const snapshot = { id: 'S历史', captured_at: null, time_unknown: true, received_on: '2026-12-13', recorded_at: '2026-12-13T08:00', window: '未知，非24小时数据', views: 2062, likes: 13, saves: 8, comments: 4, shares: 1, followers: 1, completion_rate: 5.06, two_second_skip_rate: 48.29, evidence: '用户后台截图' };
+  const f = fixture({ [p]: noteWithFrontmatter(original, body), [path]: noteWithFrontmatter({ kind: 'publication', id: 'P历史', content_id: 'C1', platform: '抖音', published_at: '2026-12-12T14:35', metrics: [snapshot, { ...snapshot, id: 'bad', time_unknown: false }, { ...snapshot, id: 'bad-rate', completion_rate: 101 }] }, body) });
+  let record = (await f.repo.read()).publications[0];
+  assert.equal(record.metrics.length, 1); assert.equal(record.metricIssues, 2); assert.equal(record.metrics[0].captured_at, null);
+  assert.equal(record.metrics[0].shares, 1); assert.equal(record.metrics[0].completion_rate, 5.06);
+  await f.repo.saveActual(record, { published_at: '2026-12-12T14:36', post_url: '' });
+  record = (await f.repo.read()).publications[0];
+  await f.repo.appendMetric(record, { captured_at: '2026-12-13T08:00', window: '实际采集，非24小时', views: '2100', likes: '', saves: '', comments: '', evidence: '新采集截图' });
+  assert.equal(f.fm(path).metrics[0].captured_at, null); assert.equal(f.fm(path).metrics.length, 4);
+  assert.equal((await f.repo.read()).publications[0].metrics.length, 2);
+  await assert.rejects(f.repo.appendMetric(record, { captured_at: '', window: '不能把收到时间冒充采集时间', views: '1', likes: '', saves: '', comments: '', evidence: '截图' }), /采集时间/);
 });

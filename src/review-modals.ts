@@ -16,10 +16,14 @@ export function renderMetricTable(parent: HTMLElement, record: Publication) {
   if (record.metricIssues) el(parent, 'p', 'creator-data-warning', '存在无法识别的数据快照，原数据已保留，请打开发布笔记检查。');
   if (!record.metrics.length) { el(parent, 'p', 'creator-muted', '还没有数据快照。未采集的数据保持留空。'); return; }
   const scroll = el(parent, 'div', 'creator-metric-scroll', ''); const table = document.createElement('table'); table.className = 'creator-metric-table'; scroll.append(table);
-  const head = table.createTHead().insertRow(); ['采集时间 / 窗口', '阅读或播放', '点赞', '收藏', '评论', '证据来源'].forEach(value => { const cell = document.createElement('th'); cell.textContent = value; head.append(cell); });
+  const extended = record.metrics.some(m => [m.shares, m.followers, m.completion_rate, m.two_second_skip_rate].some(v => v !== undefined && v !== null));
+  if (record.metrics.some(m => m.time_unknown)) el(parent, 'p', 'creator-data-warning', '部分历史截图的采集时间未知。收到或整理时间不代替采集时间，不作为 24 小时或 7 天数据比较；未知时间快照保留记录顺序。');
+  const head = table.createTHead().insertRow(); ['采集时间 / 窗口', '阅读或播放', '点赞', '收藏', '评论', ...(extended ? ['分享', '完播率', '2 秒跳出率', '吸粉量'] : []), '证据来源'].forEach(value => { const cell = document.createElement('th'); cell.textContent = value; head.append(cell); });
   const body = table.createTBody();
-  [...record.metrics].sort((a, b) => b.captured_at.localeCompare(a.captured_at)).forEach(metric => {
-    const row = body.insertRow(); [metric.captured_at.replace('T', ' ') + ' / ' + metric.window, metric.views, metric.likes, metric.saves, metric.comments, metric.evidence].forEach(value => { row.insertCell().textContent = value === null ? '—' : String(value); });
+  [...record.metrics].sort((a, b) => a.captured_at && b.captured_at ? b.captured_at.localeCompare(a.captured_at) : a.captured_at ? -1 : b.captured_at ? 1 : 0).forEach(metric => {
+    const percent = (v: number | null | undefined) => v === undefined || v === null ? null : v.toFixed(2) + '%';
+    const time = metric.captured_at ? metric.captured_at.replace('T', ' ') : '采集时间未知';
+    const row = body.insertRow(); [time + ' / ' + metric.window, metric.views, metric.likes, metric.saves, metric.comments, ...(extended ? [metric.shares, percent(metric.completion_rate), percent(metric.two_second_skip_rate), metric.followers] : []), metric.evidence].forEach(value => { row.insertCell().textContent = value === null || value === undefined ? '—' : String(value); });
   });
 }
 export class ActualPublicationModal extends Modal {

@@ -1,15 +1,31 @@
-import { App, Component, ItemView, MarkdownRenderChild, Modal, Notice, Plugin, PluginSettingTab, Setting, TFile, WorkspaceLeaf } from 'obsidian';
+import { App, Component, ItemView, MarkdownRenderChild, MarkdownRenderer, Menu, Modal, Notice, Plugin, PluginSettingTab, Setting, TFile, WorkspaceLeaf } from 'obsidian';
 import { EXPERIENCE_STATUSES, MATERIAL_STATUSES, WORK_STATUSES, calendarDates, eventDateTime, hasReview, localToday, matchesQuery, published, shiftPeriod } from './model.mjs';
 import { Repository } from './repository';
+import { cleanRoot } from './integration';
+import { renderCoverPicker } from './cover-picker';
+import { cardHint, pendingWork, shortColumn } from './presentation.mjs';
+import studioArtwork from './assets/studio.svg';
+import guideMarkdown from './help.md';
 import { ActualPublicationModal, ExperienceModal, MetricModal, ReviewModal, renderMetricTable } from './review-modals';
 import type { Experience, Material, Snapshot, Work, WorkInput, Publication, Page } from './types';
 
 const VIEW = 'creator-editorial-workspace';
-interface Preferences { autoOpen: boolean; gutter: number }
+const DEFAULT_COVER = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(studioArtwork);
+interface Preferences { autoOpen: boolean; gutter: number; layout: 'auto' | 'template' | 'existing'; root: string; showLibraryHint: boolean }
 const number = (value: unknown, fallback: number) => typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 const statusLabel = (value: string) => (WORK_STATUSES as Record<string, string>)[value] || value || '待验证';
 function el<K extends keyof HTMLElementTagNameMap>(parent: HTMLElement, tag: K, cls = '', value?: string): HTMLElementTagNameMap[K] { const result = document.createElement(tag); if (cls) result.className = cls; if (value !== undefined) result.textContent = value; parent.append(result); return result; }
 function button(parent: HTMLElement, label: string, cls: string, run: () => void | Promise<void>) { const b = el(parent, 'button', cls, label); b.type = 'button'; b.addEventListener('click', () => { void Promise.resolve().then(run).catch(error => { console.error('[创作手记]', error); new Notice(error instanceof Error ? error.message : '操作未完成，请重试'); }); }); return b; }
+
+class GuideModal extends Modal {
+  private renderer = new Component();
+  onOpen() {
+    this.modalEl.addClass('creator-guide-modal'); this.contentEl.addClass('creator-guide-content');
+    this.renderer.load();
+    void MarkdownRenderer.render(this.app, guideMarkdown, this.contentEl, '', this.renderer).catch(() => { this.contentEl.textContent = guideMarkdown; });
+  }
+  onClose() { this.renderer.unload(); this.contentEl.empty(); }
+}
 
 class PublicationModal extends Modal {
   constructor(private plugin: CreatorPlugin, private snapshot: Snapshot, private record: Publication | null, private date: string, private selectedId: string, private afterSave: (date: string) => void) { super(plugin.app); }
@@ -74,20 +90,20 @@ class WorkModal extends Modal {
     this.modalEl.addClass('creator-publication-modal');
     el(this.contentEl, 'div', 'creator-modal-kicker', 'STORY DETAILS / 作品属性'); el(this.contentEl, 'h2', '', '让下一步更清楚。');
     const w = this.work;
-    const data: WorkInput = { title: w.title, status: w.status, summary: w.summary, next_action: w.nextAction, cover: w.cover, featured: w.featured, column: w.column, format: w.format, experience_ids: [...w.experienceIds] };
+    const data: WorkInput = { title: w.title, status: w.status, summary: w.summary, next_action: w.nextAction, cover: typeof w.metadata.cover === 'string' ? w.metadata.cover : '', cover_mode: w.coverInfo?.mode || (w.cover ? 'manual' : 'auto'), featured: w.featured, column: w.column, format: w.format, experience_ids: [...w.experienceIds] };
     new Setting(this.contentEl).setName('作品标题').addText(input => input.setValue(data.title).onChange(value => { data.title = value; }));
     new Setting(this.contentEl).setName('创作阶段').setDesc('记录创作进度；实际发布仍以独立发布记录为准。').addDropdown(dropdown => { if (!(w.status in WORK_STATUSES)) dropdown.addOption(w.status, w.status); Object.entries(WORK_STATUSES).forEach(([key, label]) => dropdown.addOption(key, label)); dropdown.setValue(data.status).onChange(value => { data.status = value; }); });
     new Setting(this.contentEl).setName('内容价值').addTextArea(input => input.setValue(data.summary).onChange(value => { data.summary = value; }));
     new Setting(this.contentEl).setName('下一步').addTextArea(input => input.setValue(data.next_action).setPlaceholder('下一次打开这张卡，要做哪件事？').onChange(value => { data.next_action = value; }));
     new Setting(this.contentEl).setName('栏目').addText(input => input.setValue(data.column).onChange(value => { data.column = value; }));
     new Setting(this.contentEl).setName('内容形式').addText(input => input.setValue(data.format).setPlaceholder('图文 / 录屏视频 / 其他形式').onChange(value => { data.format = value; }));
-    new Setting(this.contentEl).setName('封面路径').setDesc('选择库内图片，填写相对路径；留空时展示文字封面。').addText(input => input.setValue(data.cover).setPlaceholder('99_资源/封面/xxx.png').onChange(value => { data.cover = value; }));
+    renderCoverPicker(this.contentEl, this.plugin.app, this.plugin.repository, w, data);
     new Setting(this.contentEl).setName('作为本周主线').setDesc('首页显示排序最靠前的主线作品；排序可在笔记 order 属性中调整。').addToggle(toggle => toggle.setValue(data.featured).onChange(value => { data.featured = value; }));
     if (this.knowledge.length) {
       el(this.contentEl, 'h3', '', '参考经验');
       for (const experience of this.knowledge) new Setting(this.contentEl).setName(experience.title).setDesc(((EXPERIENCE_STATUSES as Record<string, string>)[experience.status] || experience.status) + ' · ' + (experience.scope || '适用条件待补充')).addToggle(toggle => toggle.setValue(data.experience_ids.includes(experience.id)).onChange(value => { data.experience_ids = value ? [...new Set([...data.experience_ids, experience.id])] : data.experience_ids.filter(id => id !== experience.id); }));
     }
-    el(this.contentEl, 'p', 'creator-modal-note', `作品 ${w.id} · 保存属性后，原文件名、正文、素材和发布记录保留。正文顶部的标题可在笔记中自行调整。`);
+    el(this.contentEl, 'p', 'creator-modal-note', w.legacy ? '这是原有制作卡，创作阶段待核对。保存会在原笔记顶部补入工作台属性，保留文件名和正文；正文中的历史状态由你自行更新。' : `保存属性后，原文件名、正文、素材和发布记录保留。正文顶部的标题可在笔记中自行调整。`);
     const errorEl = el(this.contentEl, 'div', 'creator-modal-error'); errorEl.setAttribute('role', 'alert');
     new Setting(this.contentEl).addButton(b => b.setButtonText('取消').onClick(() => this.close())).addButton(b => b.setButtonText('保存属性').setCta().onClick(async () => {
       b.setDisabled(true); errorEl.textContent = '';
@@ -138,11 +154,60 @@ class Dashboard extends Component {
   }
   private cover(parent: HTMLElement, work: Work | undefined, cls: string) {
     const frame = el(parent, 'div', cls);
-    const coverPath = work?.cover || (!work && cls === 'creator-hero-art' ? '99_资源/封面/studio.svg' : '');
-    const source = coverPath && this.plugin.repository.coverPath(coverPath);
-    if (source) { const img = el(frame, 'img', 'creator-cover'); img.src = source; img.alt = work?.title || '作品封面'; }
-    else { frame.classList.add('creator-cover-fallback'); el(frame, 'span', 'ed-serif', work?.title || '给想法一个去处。'); }
+    const source = work?.cover && this.plugin.repository.coverPath(work.cover);
+    if (work?.coverInfo?.mode === 'none') {
+      frame.classList.add('creator-cover-fallback'); el(frame, 'span', 'ed-serif creator-cover-fallback-label', '创作有迹。');
+    } else {
+      let usingDefault = !source;
+      const img = el(frame, 'img', 'creator-cover'); img.src = source || DEFAULT_COVER;
+      img.alt = source ? work?.title || '作品封面' : '创作有迹 · 默认封面'; img.loading = cls === 'creator-hero-art' ? 'eager' : 'lazy';
+      img.addEventListener('error', () => {
+        if (!usingDefault) { usingDefault = true; img.src = DEFAULT_COVER; img.alt = '创作有迹 · 默认封面'; }
+        else { img.remove(); frame.classList.add('creator-cover-fallback'); el(frame, 'span', 'ed-serif creator-cover-fallback-label', '创作有迹。'); }
+      });
+    }
     return frame;
+  }
+  private displayTitle(work: Work) {
+    let title = work.title.trim();
+    const owner = this.snapshot.owner;
+    if (owner && title.startsWith(owner) && /^[｜|·:：]/.test(title.slice(owner.length).trimStart())) title = title.slice(owner.length).replace(/^[\s｜|·:：]+/, '');
+    title = title.replace(/[\s｜|·:：]*(?:内容制作卡|制作卡)$/, '').trim();
+    return title || work.title;
+  }
+  private workMeta(parent: HTMLElement, work: Work) {
+    const meta = el(parent, 'div', 'creator-work-meta');
+    el(meta, 'span', 'creator-work-status', statusLabel(work.status));
+    const column = shortColumn(work.column);
+    if (column) { const label = el(meta, 'span', 'creator-work-column', column); label.title = work.column; }
+    if (work.coverInfo && ['broken', 'ambiguous'].includes(work.coverInfo.source)) {
+      const flag = button(meta, work.coverInfo.source === 'broken' ? '修复封面' : '选封面', 'creator-cover-flag', () => new WorkModal(this.plugin, work, this.snapshot.knowledge).open());
+      flag.title = work.coverInfo.issues.join('\n') || `${work.coverInfo.candidates.length} 张候选，点击选择`;
+    }
+  }
+  private menuItem(menu: Menu, title: string, icon: string, run: () => void | Promise<void>) {
+    menu.addItem(item => item.setTitle(title).setIcon(icon).onClick(() => { void Promise.resolve().then(run).catch(error => new Notice(error instanceof Error ? error.message : '操作未完成，请重试')); }));
+  }
+  private workActions(parent: HTMLElement, work: Work, hero = false) {
+    const actions = el(parent, 'div', 'creator-work-actions' + (hero ? ' creator-hero-actions' : ''));
+    const records = this.snapshot.publications.filter(record => record.content_id === work.id && published(record)).sort((a, b) => b.published_at.localeCompare(a.published_at));
+    const primary = button(actions, records.length ? '查看发布 ↗' : hero ? '继续这条内容 ↗' : '继续创作 ↗', 'creator-primary-action', () => {
+      if (!records.length) return this.plugin.openNote(work.path);
+      if (records.length === 1) return this.plugin.openNote(records[0]!.path);
+      const menu = new Menu(); records.forEach(record => this.menuItem(menu, record.platform + ' · ' + record.published_at.replace('T', ' '), 'file-text', () => this.plugin.openNote(record.path)));
+      const rect = primary.getBoundingClientRect(); menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 }, primary.ownerDocument);
+    });
+    const more = button(actions, '⋯', 'creator-more-actions', () => {
+      const menu = new Menu();
+      this.menuItem(menu, '打开正文', 'file-text', () => this.plugin.openNote(work.path));
+      this.menuItem(menu, '编辑属性', 'sliders-horizontal', () => new WorkModal(this.plugin, work, this.snapshot.knowledge).open());
+      this.menuItem(menu, '安排发布', 'calendar', () => this.plan(null, this.anchor, work.id));
+      if (work.cover) this.menuItem(menu, '查看封面原图', 'image', () => this.plugin.openNote(work.cover));
+      const related = this.snapshot.knowledge.filter(e => work.experienceIds.includes(e.id));
+      if (related.length) { menu.addSeparator(); related.forEach(e => this.menuItem(menu, '参考经验：' + e.title, 'book-open', () => this.plugin.openNote(e.path))); }
+      const rect = more.getBoundingClientRect(); menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 }, more.ownerDocument);
+    });
+    more.setAttribute('aria-label', '更多操作：' + this.displayTitle(work)); more.setAttribute('aria-haspopup', 'menu'); more.title = '编辑属性、安排发布等';
   }
   private render() {
     const scrollParent = this.container.closest('.view-content');
@@ -164,24 +229,36 @@ class Dashboard extends Component {
     const titles = { home: ['A JOURNAL OF IDEAS & THINGS MADE', this.snapshot.journal], materials: ['COLLECT / A NOTEBOOK OF POSSIBILITIES', '素材手记'], ideas: ['STORIES / FROM IDEAS TO SOMETHING REAL', '选题目录'], production: ['MAKE / ONE THING AT A TIME', '制作现场'], review: ['REFLECT / SOMETHING TO TAKE FORWARD', '发布之后'] };
     const title = el(masthead, 'div'); el(title, 'div', 'ed-kicker', titles[this.page][0]); el(title, 'h1', 'ed-serif', titles[this.page][1]);
     const volume = el(masthead, 'div', 'ed-volume'); el(volume, 'strong', '', new Date().toLocaleString('en', { month: 'long' })); el(volume, 'div', '', new Date().getFullYear() + ' / VOL. 01');
+    if (this.plugin.preferences.showLibraryHint && this.snapshot.library?.existing && this.snapshot.works.some(w => w.status === 'unclassified')) {
+      const notice = el(main, 'div', 'creator-library-notice');
+      el(notice, 'span', '', '已接入原有笔记 · 标为「待核对」的作品请打开属性确认阶段。保存属性时补入工作台字段，原正文保留。');
+      button(notice, '知道了，不再提示', 'creator-dismiss-hint', () => this.plugin.setLibraryHint(false));
+    }
     if (this.page !== 'home') { if (this.page === 'review') this.renderReview(main); else this.renderLibrary(main); this.renderFooter(main); if (scrollParent) scrollParent.scrollTop = oldScroll; return; }
     const featured = this.snapshot.works.find(work => work.featured) || this.snapshot.works[0];
     const hero = el(main, 'section', 'ed-hero'); hero.setAttribute('aria-label', '本周主线');
     const visual = el(hero, 'div');
     const visualButton = button(visual, '', 'creator-hero-button', () => featured ? this.plugin.openNote(featured.path) : new NewNoteModal(this.plugin, false).open());
     visualButton.setAttribute('aria-label', featured ? '打开作品卡：' + featured.title : '建立第一条作品'); this.cover(visualButton, featured, 'creator-hero-art');
-    const credit = el(visual, 'div', 'ed-photo-credit'); el(credit, 'span', '', '01 / ' + (featured?.column || '我的内容')); el(credit, 'span', '', 'PERSONAL PROJECT');
+    const credit = el(visual, 'div', 'ed-photo-credit'); el(credit, 'span', '', '01 / ' + (shortColumn(featured?.column) || '我的内容')); el(credit, 'span', '', 'PERSONAL PROJECT');
     const copy = el(hero, 'div', 'ed-hero-copy'); const chapter = el(copy, 'div', 'ed-chapter'); el(chapter, 'span', '', '01'); el(chapter, 'span', '', '本周主线 / FEATURED');
-    el(copy, 'h2', 'ed-serif', featured?.title || '从一条想法，开始自己的创作。'); el(copy, 'p', 'ed-deck', featured?.summary || '建立一张作品卡，记录受众、内容价值和下一步。');
-    const meta = el(copy, 'div', 'ed-meta'); el(meta, 'span', 'ed-status', featured ? statusLabel(featured.status) : '等待开始'); if (featured?.column) el(meta, 'span', '', featured.column); if (featured?.format) el(meta, 'span', '', featured.format);
-    if (featured?.nextAction) el(copy, 'p', 'creator-next-action', '下一步 / ' + featured.nextAction);
-    const continueButton = button(copy, featured ? '继续这条内容' : '建立第一条作品', 'ed-link', () => featured ? this.plugin.openNote(featured.path) : new NewNoteModal(this.plugin, false).open()); el(continueButton, 'span', '', '↗');
+    const heroTitle = el(copy, 'h2', 'ed-serif', featured ? this.displayTitle(featured) : '从一条想法，开始自己的创作。'); heroTitle.title = featured?.title || '';
+    const deck = el(copy, 'p', 'ed-deck', featured?.summary || '建立一张作品卡，记录受众、内容价值和下一步。'); deck.title = featured?.summary || '';
+    if (featured) { this.workMeta(copy, featured); this.workActions(copy, featured, true); }
+    else button(copy, '建立第一条作品 ↗', 'creator-primary-action', () => new NewNoteModal(this.plugin, false).open());
     this.renderCalendar(main);
-    const upcoming = this.snapshot.works.filter(work => work.id !== featured?.id && !['published', 'reviewed'].includes(work.status)).slice(0, 3);
+    const upcoming = this.snapshot.works.filter(work => work.id !== featured?.id && pendingWork(work)).slice(0, 3);
     const index = el(main, 'section', 'ed-section'); const head = el(index, 'header', 'ed-section-heading'); const indexTitle = el(head, 'div'); el(indexTitle, 'div', 'ed-kicker', "03 / ON THE EDITOR'S DESK"); el(indexTitle, 'h3', 'ed-serif', '接下来，想做这些。'); button(head, '全部作品 ↗', 'creator-small-link', () => this.navigate('ideas'));
     const cards = el(index, 'div', 'ed-index');
     if (!upcoming.length) { el(cards, 'p', 'creator-empty', '新建作品后，会在这里看到接下来想做的内容。'); }
-    upcoming.forEach((work, i) => { const article = el(cards, 'article', 'ed-index-article'); const link = button(article, '', 'creator-index-cover-button', () => this.plugin.openNote(work.path)); this.cover(link, work, 'ed-index-art'); el(article, 'div', 'ed-kicker', String(i + 1).padStart(2, '0') + ' / ' + (work.column || statusLabel(work.status))); const workTitle = el(article, 'h4', 'ed-serif'); button(workTitle, work.title, '', () => this.plugin.openNote(work.path)); el(article, 'p', '', work.nextAction ? '下一步：' + work.nextAction : '下一步：补齐受众与内容价值'); button(article, '安排日期 ↗', 'creator-plan-link', () => this.plan(null, this.anchor, work.id)); });
+    upcoming.forEach(work => {
+      const article = el(cards, 'article', 'ed-index-article');
+      const link = button(article, '', 'creator-index-cover-button', () => this.plugin.openNote(work.path)); link.setAttribute('aria-label', '打开作品：' + work.title); this.cover(link, work, 'ed-index-art');
+      const details = el(article, 'div', 'creator-index-copy');
+      this.workMeta(details, work);
+      const workTitle = el(details, 'h4', 'ed-serif'); const titleButton = button(workTitle, this.displayTitle(work), '', () => this.plugin.openNote(work.path)); titleButton.title = work.title;
+      this.workActions(details, work);
+    });
     const lower = el(main, 'div', 'ed-lower');
     const materials = el(lower, 'section'); el(materials, 'h4', 'ed-serif', '素材收件箱 / COLLECT'); const material = this.snapshot.materials[0]; if (material) { button(materials, material.title, 'creator-note-link', () => this.plugin.openNote(material.path)); el(materials, 'p', '', material.summary); } else button(materials, '记下一条灵感 ＋', '', () => new NewNoteModal(this.plugin, true).open());
     const knowledge = el(lower, 'section'); el(knowledge, 'h4', 'ed-serif', '留给下一次的经验 / REFLECT'); const experience = this.snapshot.knowledge[0]; if (experience) { button(knowledge, experience.title, 'creator-note-link', () => this.plugin.openNote(experience.path)); el(knowledge, 'p', '', experience.summary); } else el(knowledge, 'p', '', '从真实制作和反馈中，留下值得复用的经验。');
@@ -190,7 +267,11 @@ class Dashboard extends Component {
   }
   private navigate(page: Page) { this.page = page; this.render(); this.container.closest('.view-content')?.scrollTo({ top: 0 }); }
   private renderFooter(main: HTMLElement) {
-    const footer = el(main, 'footer', 'ed-bottom'); el(footer, 'span', '', 'FIND YOUR OWN RHYTHM.'); button(footer, '账号档案', '', () => this.plugin.openNote('01_账号档案/账号档案.md')); button(footer, '使用指南', '', () => this.plugin.openNote(this.plugin.app.vault.getAbstractFileByPath('08_说明/使用指南.md') ? '08_说明/使用指南.md' : '00_开始使用.md'));
+    const footer = el(main, 'footer', 'ed-bottom'); el(footer, 'span', '', 'FIND YOUR OWN RHYTHM.');
+    const links = el(footer, 'div', 'creator-footer-links');
+    button(links, '账号档案', '', () => this.plugin.openNote(this.plugin.repository.notePath('account')));
+    button(links, '使用指南', '', () => this.plugin.openGuide());
+    if (this.snapshot.library?.existing) button(links, '原库导航', '', () => this.plugin.openNote(this.plugin.repository.notePath('guide')));
   }
   private renderLibrary(main: HTMLElement) {
     const page = this.page;
@@ -200,7 +281,7 @@ class Dashboard extends Component {
     const search = el(toolbar, 'input', 'creator-search'); search.type = 'search'; search.placeholder = page === 'materials' ? '搜索素材、摘要与来源' : '搜索作品、栏目与下一步'; search.setAttribute('aria-label', search.placeholder); search.value = this.queries[page];
     const filters = el(toolbar, 'div', 'creator-filters'); filters.setAttribute('aria-label', '筛选状态');
     const statuses = page === 'materials' ? MATERIAL_STATUSES : WORK_STATUSES;
-    const choices = [['all', '全部'], ...Object.entries(statuses).filter(([key]) => page !== 'production' || ['drafting', 'producing', 'ready'].includes(key))];
+    const choices = [['all', '全部'], ...Object.entries(statuses).filter(([key]) => page !== 'production' || ['unclassified', 'drafting', 'producing', 'ready'].includes(key))];
     const filterButtons: HTMLButtonElement[] = [];
     for (const [key, label] of choices) { const b = button(filters, label!, '', () => { this.filters[page] = key!; update(); }); b.dataset.filter = key; filterButtons.push(b); }
     const count = el(main, 'p', 'creator-result-count'); count.setAttribute('role', 'status');
@@ -213,9 +294,13 @@ class Dashboard extends Component {
         if (!materials.length) this.emptyState(results, '这里留给下一条线索。', '试试其他筛选，或者用「随手记」留下第一条素材。');
         materials.forEach(material => this.materialRow(results, material));
       } else {
-        const works = this.snapshot.works.filter(w => (page !== 'production' || ['drafting', 'producing', 'ready'].includes(w.status)) && (this.filters[page] === 'all' || w.status === this.filters[page]) && matchesQuery([w.title, w.summary, w.column, w.format, w.nextAction], this.queries[page]));
-        count.textContent = `${works.length} 条作品 / ${page === 'production' ? '制作中的三个阶段' : '全部创作阶段'}`;
+        const works = this.snapshot.works.filter(w => (page !== 'production' || ['unclassified', 'drafting', 'producing', 'ready'].includes(w.status)) && (this.filters[page] === 'all' || w.status === this.filters[page]) && matchesQuery([w.title, w.summary, w.column, w.format, w.nextAction], this.queries[page]));
+        count.textContent = `${works.length} 条作品 / ${page === 'production' ? '制作阶段与待核对内容' : '全部创作阶段'}`;
         if (page === 'production') {
+          if (works.some(w => w.status === 'unclassified')) {
+            const pending = el(results, 'section', 'creator-pending-works'); el(pending, 'h3', 'ed-serif', '待核对 · 原有制作卡');
+            const grid = el(pending, 'div', 'creator-story-grid'); works.filter(w => w.status === 'unclassified').forEach(w => this.workCard(grid, w, true));
+          }
           const board = el(results, 'div', 'creator-production-board');
           for (const status of ['drafting', 'producing', 'ready']) {
             if (this.filters[page] !== 'all' && this.filters[page] !== status) continue;
@@ -245,16 +330,18 @@ class Dashboard extends Component {
   private workCard(parent: HTMLElement, work: Work, compact = false) {
     const article = el(parent, 'article', 'creator-story-card' + (compact ? ' creator-story-compact' : ''));
     const cover = button(article, '', 'creator-card-cover', () => this.plugin.openNote(work.path)); cover.setAttribute('aria-label', '打开作品：' + work.title); this.cover(cover, work, 'creator-card-art');
-    el(article, 'div', 'ed-kicker', [statusLabel(work.status), work.column, work.format].filter(Boolean).join(' / '));
-    const heading = el(article, 'h2', 'ed-serif'); button(heading, work.title, '', () => this.plugin.openNote(work.path));
-    if (!compact) el(article, 'p', 'creator-card-summary', work.summary || '补充这条内容想给谁看、能带来什么。');
-    const next = el(article, 'p', 'creator-card-next'); el(next, 'span', '', '下一步'); el(next, 'span', '', work.nextAction || '打开属性，写下下一步行动。');
-    const related = this.snapshot.knowledge.filter(e => work.experienceIds.includes(e.id));
-    if (related.length) { const refs = el(article, 'div', 'creator-related'); el(refs, 'span', '', '参考经验'); related.forEach(e => button(refs, e.title, '', () => this.plugin.openNote(e.path))); }
-    const actions = el(article, 'div', 'creator-card-actions'); button(actions, '打开正文', '', () => this.plugin.openNote(work.path)); button(actions, '编辑属性', '', () => new WorkModal(this.plugin, work, this.snapshot.knowledge).open()); button(actions, '安排发布', '', () => this.plan(null, this.anchor, work.id));
+    this.workMeta(article, work);
+    const heading = el(article, 'h2', 'ed-serif'); const titleButton = button(heading, this.displayTitle(work), '', () => this.plugin.openNote(work.path)); titleButton.title = work.title;
+    const hint = cardHint(work);
+    if (hint) { const line = el(article, 'p', 'creator-card-hint', hint); line.title = hint; }
+    this.workActions(article, work);
   }
   private renderReview(main: HTMLElement) {
     el(main, 'p', 'creator-page-intro ed-serif', '留住事实，也留住下一次想验证的问题。');
+    if (this.snapshot.library?.references.length) {
+      const refs = el(main, 'div', 'creator-legacy-reviews'); el(refs, 'p', 'creator-muted', '原库的历史台账与复盘保留在这里。尚未拆成逐平台发布记录，不计入日历或统计。');
+      this.snapshot.library.references.forEach(note => button(refs, note.title + ' ↗', '', () => this.plugin.openNote(note.path)));
+    }
     const toolbar = el(main, 'div', 'creator-library-toolbar');
     const search = el(toolbar, 'input', 'creator-search'); search.type = 'search'; search.placeholder = '搜索作品、平台与复盘'; search.setAttribute('aria-label', search.placeholder); search.value = this.queries.review;
     const platform = el(toolbar, 'select', 'creator-platform-select'); platform.setAttribute('aria-label', '筛选发布平台');
@@ -346,19 +433,40 @@ class EmbeddedHome extends MarkdownRenderChild {
 }
 class CreatorSettings extends PluginSettingTab {
   constructor(app: App, private plugin: CreatorPlugin) { super(app, plugin); }
-  display() { const { containerEl } = this; containerEl.empty(); el(containerEl, 'h2', '', '创作手记'); new Setting(containerEl).setName('打开笔记库时显示首页').addToggle(toggle => toggle.setValue(this.plugin.preferences.autoOpen).onChange(async value => { this.plugin.preferences.autoOpen = value; await this.plugin.savePreferences(); })); new Setting(containerEl).setName('首页页边留白').setDesc('在窄屏上自动缩小。').addSlider(slider => slider.setLimits(24, 64, 2).setValue(this.plugin.preferences.gutter).setDynamicTooltip().onChange(async value => { this.plugin.preferences.gutter = value; await this.plugin.savePreferences(); this.plugin.refreshAll(); })); }
+  display() {
+    const { containerEl } = this; containerEl.empty(); el(containerEl, 'h2', '', '创作手记');
+    const current = this.plugin.repository.library;
+    el(containerEl, 'p', '', current.existing ? `当前接入：${current.root || '笔记库根目录'}（已有内容库）` : '当前接入：模板标准目录');
+    let layout = this.plugin.preferences.layout, root = this.plugin.preferences.root;
+    new Setting(containerEl).setName('内容目录模式').setDesc('自动识别唯一的「00_账号导航.md」。多个账号库时，请手动指定目录。').addDropdown(d => d.addOption('auto', '自动识别').addOption('template', '模板标准目录').addOption('existing', '已有内容库').setValue(layout).onChange(value => { layout = value as Preferences['layout']; }));
+    new Setting(containerEl).setName('已有内容库的位置').setDesc('相对于当前 Obsidian 库，例如「自媒体账号」。本身就是账号库时留空。已有内容库模式使用原有的 02_选题管理、03_内容制作等目录。').addText(input => input.setValue(root || (current.existing ? current.root : '')).onChange(value => { root = value; }));
+    if (!root && current.existing) root = current.root;
+    const error = el(containerEl, 'p', 'creator-modal-error');
+    new Setting(containerEl).addButton(b => b.setButtonText('保存接入设置').onClick(async () => {
+      try {
+        const normalized = cleanRoot(root);
+        if (layout === 'existing' && normalized && !this.app.vault.getAbstractFileByPath(normalized)) throw new Error('这个库内目录不存在，请检查路径');
+        this.plugin.preferences.layout = layout; this.plugin.preferences.root = normalized;
+        await this.plugin.savePreferences(); this.plugin.refreshAll(); this.display(); new Notice('内容库接入设置已保存');
+      } catch (e) { error.textContent = e instanceof Error ? e.message : '保存未完成'; }
+    }));
+    new Setting(containerEl).setName('打开笔记库时显示首页').addToggle(toggle => toggle.setValue(this.plugin.preferences.autoOpen).onChange(async value => { this.plugin.preferences.autoOpen = value; await this.plugin.savePreferences(); }));
+    new Setting(containerEl).setName('显示旧笔记接入提示').setDesc('关闭后不再显示首页接入说明，作品的待核对状态保持原样。').addToggle(toggle => toggle.setValue(this.plugin.preferences.showLibraryHint).onChange(async value => { try { await this.plugin.setLibraryHint(value); } catch { toggle.setValue(this.plugin.preferences.showLibraryHint); new Notice('提示设置保存失败，请重试'); } }));
+    new Setting(containerEl).setName('首页页边留白').setDesc('在窄屏上自动缩小。').addSlider(slider => slider.setLimits(24, 64, 2).setValue(this.plugin.preferences.gutter).setDynamicTooltip().onChange(async value => { this.plugin.preferences.gutter = value; await this.plugin.savePreferences(); this.plugin.refreshAll(); }));
+  }
 }
 export default class CreatorPlugin extends Plugin {
   repository!: Repository;
-  preferences: Preferences = { autoOpen: true, gutter: 46 };
+  preferences: Preferences = { autoOpen: true, gutter: 46, layout: 'auto', root: '', showLibraryHint: true };
   dashboards = new Set<Dashboard>();
   private refreshTimer: ReturnType<typeof setTimeout> | null = null;
   async onload() {
-    this.repository = new Repository(this.app);
-    const saved = await this.loadData(); this.preferences = { autoOpen: saved?.autoOpen !== false, gutter: Math.min(64, Math.max(24, number(saved?.gutter, 46))) };
+    const saved = await this.loadData(); this.preferences = { autoOpen: saved?.autoOpen !== false, gutter: Math.min(64, Math.max(24, number(saved?.gutter, 46))), layout: ['auto', 'template', 'existing'].includes(saved?.layout) ? saved.layout : 'auto', root: typeof saved?.root === 'string' ? saved.root : '', showLibraryHint: saved?.showLibraryHint !== false };
+    this.repository = new Repository(this.app, this.preferences);
     this.registerView(VIEW, leaf => new EditorialView(leaf, this));
     this.addRibbonIcon('book-open', '打开创作手记', () => { void this.openHome(); });
     this.addCommand({ id: 'open-home', name: '打开首页', callback: () => { void this.openHome(); } });
+    this.addCommand({ id: 'open-guide', name: '打开使用指南', callback: () => this.openGuide() });
     this.addCommand({ id: 'new-work', name: '新建作品卡', callback: () => new NewNoteModal(this, false).open() });
     this.addCommand({ id: 'quick-capture', name: '随手记一条灵感', callback: () => new NewNoteModal(this, true).open() });
     this.registerMarkdownCodeBlockProcessor('creator-home', (_source, element, context) => context.addChild(new EmbeddedHome(element, this)));
@@ -370,7 +478,13 @@ export default class CreatorPlugin extends Plugin {
     this.addSettingTab(new CreatorSettings(this.app, this));
     this.app.workspace.onLayoutReady(() => { if (this.preferences.autoOpen) void this.openHome(); });
   }
-  async savePreferences() { await this.saveData(this.preferences); }
+  async savePreferences() { await this.saveData(this.preferences); this.repository.options = this.preferences; }
+  openGuide() { new GuideModal(this.app).open(); }
+  async setLibraryHint(show: boolean) {
+    const previous = this.preferences.showLibraryHint; this.preferences.showLibraryHint = show;
+    try { await this.savePreferences(); this.refreshAll(); }
+    catch (error) { this.preferences.showLibraryHint = previous; throw error; }
+  }
   async openHome() { const existing = this.app.workspace.getLeavesOfType(VIEW)[0]; const leaf = existing || this.app.workspace.getLeaf('tab'); if (!existing) await leaf.setViewState({ type: VIEW, active: true }); await this.app.workspace.revealLeaf(leaf); }
   async openNote(path: string) { const file = this.app.vault.getAbstractFileByPath(path); if (!(file instanceof TFile)) { new Notice('没有找到这条笔记：' + path); return; } await this.app.workspace.getLeaf('tab').openFile(file); }
   refreshAll() { if (this.refreshTimer) clearTimeout(this.refreshTimer); this.refreshTimer = setTimeout(() => { this.refreshTimer = null; for (const dashboard of this.dashboards) void dashboard.refresh(); }, 180); }

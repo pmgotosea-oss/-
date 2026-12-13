@@ -1,11 +1,12 @@
-export const WORK_STATUSES = { idea: '待验证', drafting: '方案设计', producing: '制作中', ready: '待发布', published: '已发布', reviewed: '已复盘' };
+export const WORK_STATUSES = { unclassified: '待核对', idea: '待验证', drafting: '方案设计', producing: '制作中', ready: '待发布', published: '已发布', reviewed: '已复盘' };
 export const MATERIAL_STATUSES = { inbox: '待整理', linked: '已关联', archived: '已归档' };
 export const EXPERIENCE_STATUSES = { hypothesis: '待验证', validated: '有验证依据', retired: '暂不沿用' };
-export const WORK_FIELDS = ['title', 'status', 'summary', 'next_action', 'cover', 'featured', 'column', 'format', 'experience_ids'];
+export const WORK_FIELDS = ['title', 'status', 'summary', 'next_action', 'cover', 'cover_mode', 'featured', 'column', 'format', 'experience_ids'];
 export function workPatch(data) {
   if (typeof data.title !== 'string' || !data.title.trim()) throw new Error('请填写作品标题');
   if (!Object.prototype.hasOwnProperty.call(WORK_STATUSES, data.status)) throw new Error('请选择有效的作品阶段');
-  return Object.fromEntries(WORK_FIELDS.map(key => [key, key === 'experience_ids' ? [...new Set(Array.isArray(data[key]) ? data[key].filter(v => typeof v === 'string') : [])] : key === 'featured' ? data.featured === true : String(data[key] ?? '').trim()]));
+  if (data.cover_mode !== undefined && !['auto', 'manual', 'none'].includes(data.cover_mode)) throw new Error('请选择有效的封面模式');
+  return Object.fromEntries(WORK_FIELDS.filter(key => key !== 'cover_mode' || data.cover_mode !== undefined).map(key => [key, key === 'experience_ids' ? [...new Set(Array.isArray(data[key]) ? data[key].filter(v => typeof v === 'string') : [])] : key === 'featured' ? data.featured === true : String(data[key] ?? '').trim()]));
 }
 export function assertUnchanged(current, expected, fields) {
   if (fields.some(key => JSON.stringify(current[key]) !== JSON.stringify(expected[key]))) throw new Error('笔记属性已在别处修改，请关闭窗口后重新打开，避免覆盖新内容');
