@@ -4,6 +4,10 @@
 
 **当前正式版本：v1.3.0。** 新增紧凑卡片、独立高度的首页主线、随插件提供的默认封面和通用使用指南。已完成类型检查、31 项自动测试及发行验证；本次新界面由用户验收。其他系统、移动端与主题组合的效果以实际验证为准。
 
+<img width="1275" height="1400" alt="配图2" src="https://github.com/user-attachments/assets/1ac35c65-4d2d-4868-9cbe-077c8a29ff0e" />
+<img width="1275" height="1400" alt="配图" src="https://github.com/user-attachments/assets/2534c255-87f6-463c-9d0d-6b0b3d7bca93" />
+
+
 ## 选择下载
 
 正式文件位于 `发行/v1.3.0/`。
